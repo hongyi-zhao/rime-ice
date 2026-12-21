@@ -57,32 +57,49 @@ local function profile(c, code)
     return profiles.initials
 end
 
--- 仅短时保留最近 32 次上屏之内主动改选的完整中文候选。
+-- 主动改选按同码记忆。近期上屏的完整词可在换成简拼时靠前，保留原首选。
+local function rememberable(c, code)
+    if not phrase(c) or c.start ~= 0 or c._end ~= #code then return false end
+    local n = utf8.len(c.text)
+    if n < 2 or n > 4 then return false end
+    for _, cp in utf8.codes(c.text) do
+        if cp < 0x4e00 or cp > 0x9fff then return false end
+    end
+    return true
+end
+
 local function remember(env, ctx)
     local slot = env.turn % 32 + 1
     env.turn = env.turn + 1
     local old = env.ring[slot]
     if old and env.recent[old.code] == old then env.recent[old.code] = nil end
+    if old and env.words[old.word] == old then env.words[old.word] = nil end
     env.ring[slot] = nil
     local code = ctx.input
-    if code ~= env.active or ctx:get_option("incognito") then return end
+    if ctx:get_option("incognito") or ctx:get_option("traditionalization") then return end
+    if #code > 24 or not code:match("^[a-z]+$") then return end
     if ctx.composition:empty() then return end
     local seg = ctx.composition:back()
-    if not seg or seg.selected_index == 0 then return end
+    if not seg then return end
     local c = ctx:get_selected_candidate()
-    if not c or not profile(c, code) or c.text ~= ctx:get_commit_text() then
-        env.recent[code] = nil
-        return
+    if not c or c.text ~= ctx:get_commit_text() then return end
+    local choice = { code = code, word = c.text, turn = env.turn }
+    if rememberable(c, code) then
+        env.ring[slot], env.words[c.text] = choice, choice
     end
-    local choice = { code = code, word = c.text }
-    env.ring[slot], env.recent[code] = choice, choice
+    if code == env.active and seg.selected_index > 0 then
+        env.recent[code] = nil
+        if profile(c, code) then
+            env.ring[slot], env.recent[code] = choice, choice
+        end
+    end
 end
 
 function M.init(env)
     local config = env.engine.schema.config
     if not config:get_bool("short_rank/enabled") or not load_prior() then return end
     env.page_size = config:get_int("menu/page_size") or 5
-    env.ring, env.recent, env.turn = {}, {}, 0
+    env.ring, env.recent, env.words, env.turn = {}, {}, {}, 0
     env.connection = env.engine.context.commit_notifier:connect(function(ctx) remember(env, ctx) end)
 end
 
@@ -96,6 +113,11 @@ local function weight(c, i, p, env, recent)
     if c.type == "simplified" then return -100 end
     local base = -p.decay * math.log(i)
     if not phrase(c) or (utf8.len(c.text) == 1) ~= (p == profiles.single) then return base - 1.5 end
+    -- 只有其他拼法也召回同一候选时才提升，最多覆盖最近 8 次上屏。
+    local used = env.words[c.text]
+    if used and used.code ~= env.active and env.turn - used.turn < 8 then
+        return 20 + used.turn - env.turn
+    end
     if c.type == "user_phrase" then
         if p == profiles.single then
             base = base + 1.6

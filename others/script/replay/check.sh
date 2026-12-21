@@ -53,3 +53,12 @@ printf '%s\n' $'nl\t奶酪\tshort' $'dt\t地铁\tshort' $'yanh\t焰火\tmixed' $
         END { if (NR != 4 || !learned || learned+already != 4) exit 1 }
     '
 echo "rime_ice: 4 repeated selection checks passed"
+
+# Optional fourth column replays a different spelling, even after accepting
+# the first choice with full pinyin. Never displace the unrelated first result.
+printf '%s\n' $'youyi\t友谊\tshort\tyy' $'xiagu\t峡谷\tshort\txg' $'xiuxian\t休闲\tshort\txx' |
+    "$@" --repeat | awk -F '\t' '
+        $3 == 1 && $4 > 0 && $4 <= 2 { reachable++ }
+        END { if (NR != 3 || reachable != 3) exit 1 }
+    '
+echo "rime_ice: 3 alternate spelling checks passed"

@@ -16,7 +16,7 @@ static long long now_us(void) {
 }
 
 // Only in a test copy. Explicitly choose one result, then measure the same
-// input once more. A partial match that did not commit the target is excluded.
+// input or an alternate spelling. Exclude partial, uncommitted results.
 static int rank_of(RimeApi *api, RimeSessionId id, const char *want) {
     RimeCandidateListIterator it = {0};
     int result = 0;
@@ -30,10 +30,10 @@ static int rank_of(RimeApi *api, RimeSessionId id, const char *want) {
 }
 
 static void repeat_choice(RimeApi *api, RimeSessionId id, const char *keys,
-                          const char *want, const char *group) {
+                          const char *want, const char *group, const char *next) {
     api->simulate_key_sequence(id, keys);
     int before = rank_of(api, id, want), selected = 0, after = 0;
-    if (before > 1 && api->select_candidate(id, (size_t)before - 1)) {
+    if (before > 0 && (next || before > 1) && api->select_candidate(id, (size_t)before - 1)) {
         RIME_STRUCT(RimeCommit, commit);
         if (api->get_commit(id, &commit)) {
             selected = !strcmp(want, commit.text);
@@ -41,7 +41,7 @@ static void repeat_choice(RimeApi *api, RimeSessionId id, const char *keys,
         }
         if (selected) {
             api->clear_composition(id);
-            api->simulate_key_sequence(id, keys);
+            api->simulate_key_sequence(id, next ? next : keys);
             after = rank_of(api, id, want);
         }
     }
@@ -108,7 +108,14 @@ int main(int argc, char **argv) {
             break;
         }
         if (repeat) {
-            repeat_choice(api, id, keys, want, group);
+            char *next = strtok(NULL, "\t");
+            if (next && (strlen(next) > 128 ||
+                         strspn(next, "abcdefghijklmnopqrstuvwxyz'") != strlen(next))) {
+                fprintf(stderr, "invalid alternate spelling\n");
+                rc = 2;
+                break;
+            }
+            repeat_choice(api, id, keys, want, group, next);
             continue;
         }
         printf("%s\t%s\t%s\t", keys, want, group);
