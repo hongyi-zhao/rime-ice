@@ -69,6 +69,26 @@ parts() {
     printf '%s\n' $'qing\t青\tselect' $'zhu\t竹\tselect' $'yuan\t院\tselect'
 }
 peek=$'qzy\t青竹院\tpeek'
+# Never join across lines. A complete group from the previous line stays
+# available until explicitly selected or invalidated by editing committed text.
+for enter in '{Return}' '{KP_Enter}'; do
+    {
+        printf '%s\n' $'qing\t青\tselect' "$enter" $'zhu\t竹\tselect' $'yuan\t院\tselect' "$peek" '{BackSpace}'
+        parts
+        printf '%s\n' "$enter" "$peek" '{BackSpace}' "$peek"
+    } | "$@" --learn | awk -F '\t' -v key="$enter" '
+        $1=="select" && $3==1 {pieces++}
+        (NR==4 || NR==9) && $2!=0 {bad=1}
+        NR==8 && $2!=2 {bad=1}
+        END {
+            if (bad || pieces!=6 || NR!=9) {
+                print "FAIL: separate commits and " key > "/dev/stderr"
+                exit 1
+            }
+        }
+    '
+done
+echo "rime_ice: Return, keypad Enter, line boundaries and BackSpace passed"
 {
     parts
     printf '%s\n' "$peek" $'qzhy\t青竹院\tpeek' $'qingzy\t青竹院\tpeek'
@@ -80,7 +100,7 @@ peek=$'qzy\t青竹院\tpeek'
 {
     printf '%s\n' "$peek"
     parts
-    printf '%s\n' $'qzy\t青竹院\tselect'
+    printf '%s\n' '{Return}' $'qzy\t青竹院\tselect'
 } | "$@" --learn | awk -F '\t' '
     NR==1 && $2!=0 {bad=1}
     NR>1 && $3==1 {commits++}

@@ -92,6 +92,17 @@ int main(int argc, char **argv) {
         line[strcspn(line, "\r\n")] = 0;
         if (!*line || *line == '#') continue;
         api->clear_composition(id);
+        if (learn && line[0] == '{') {
+            // The editor handles these keys between commits. Send both events to Rime.
+            int key;
+            if (!strcmp(line, "{Return}")) key = 0xff0d;
+            else if (!strcmp(line, "{KP_Enter}")) key = 0xff8d;
+            else if (!strcmp(line, "{BackSpace}")) key = 0xff08;
+            else { rc = 2; break; }
+            api->process_key(id, key, 0);
+            api->process_key(id, key, 1 << 30);  // kReleaseMask
+            continue;
+        }
         if (commits) {
             RIME_STRUCT(RimeCommit, commit);
             api->simulate_key_sequence(id, line);

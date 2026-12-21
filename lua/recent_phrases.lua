@@ -45,7 +45,13 @@ function M.init(engine)
     local state = { parts = {}, dict = Memory(engine, engine.schema, "recent_phrases") }
     local ctx = engine.context
     state.boundary = ctx.unhandled_key_notifier:connect(function(_, key)
-        if not key:release() then clear(state) end
+        if key:release() then return end
+        -- 换行后仍可用缩写找回上一行的组合，但不能把两行首尾拼成新词。
+        if key.keycode == 0xff0d or key.keycode == 0xff8d then  -- Return / KP_Enter
+            if state.parts[1] then state.parts[1].line_end = true end
+        else
+            clear(state)
+        end
     end)
     state.mode = ctx.option_update_notifier:connect(function(context)
         if not available(context) then clear(state) end
@@ -115,6 +121,7 @@ function M.lookup(state, ctx)
     for last = 1, #parts - 1 do
         local n = #parts[last].ids
         for first = last + 1, #parts do
+            if parts[first].line_end then break end
             n = n + #parts[first].ids
             if n > 4 or n > #code then break end
             if parts[first].sounds[1]:sub(1, 1) == code:sub(1, 1) then
