@@ -4,6 +4,8 @@
 dist/
 
 build/
+ice-prior.tsv
+wanxiang-lts-zh-hans.gram
 sync/
 *.userdb/
 installation.yaml

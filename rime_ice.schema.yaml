@@ -82,6 +82,7 @@ engine:
     - simplifier@emoji                              # Emoji
     - simplifier@traditionalize                     # 简繁切换
     - lua_filter@*search@radical_pinyin             # 部件拆字辅码
+    - lua_filter@*short_rank                        # 可选短码排序。缓冲候选必须在去重之前
     - uniquifier                                    # 去重
 
 

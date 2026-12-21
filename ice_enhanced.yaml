@@ -1,0 +1,16 @@
+# 在 rime_ice.custom.yaml 的 patch 中按需引入。只影响雾凇全拼。
+patch:
+  short_rank/enabled: true
+  # 沿用 others/recipes/grammar.recipe.yaml 的万象简体参数
+  grammar:
+    language: wanxiang-lts-zh-hans
+    collocation_max_length: 6
+    collocation_min_length: 2
+    collocation_penalty: -14
+    non_collocation_penalty: -6
+    weak_collocation_penalty: -100
+    rear_penalty: -18
+  translator/contextual_suggestions: false
+  translator/max_homophones: 8
+  translator/max_sentences: 3
+  translator/sentence_cutoff_threshold: 0.01
