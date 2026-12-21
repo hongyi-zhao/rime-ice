@@ -22,6 +22,8 @@ function M.init(env)
     end
     env.name_space = env.name_space:gsub('^*', '')
     M.style = config:get_string(env.name_space) or '{comment}'
+    -- 拼音展示与纠错提示可以分别设置，保留纠错所需的全角标记。
+    env.pinyin_style = config:get_string('translator/pinyin_style') or M.style
     M.corrections = {
         -- 错音
         ["hun dun"] = { text = "馄饨", comment = "hún tun" },
@@ -278,7 +280,7 @@ function M.func(input, env)
                 cand:get_genuine().comment = string.gsub(M.style, "{comment}", c.comment)
             else
                 if env.keep_comment then
-                    cand:get_genuine().comment = string.gsub(M.style, "{comment}", pinyin)
+                    cand:get_genuine().comment = string.gsub(env.pinyin_style, "{comment}", pinyin)
                 else
                     cand:get_genuine().comment = ""
                 end
