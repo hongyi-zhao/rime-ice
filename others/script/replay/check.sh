@@ -43,3 +43,13 @@ printf 'yanh\t焰火\tmixed\nkaip\t开辟\tmixed\nnaoh\t脑海\tmixed\n' |
     END { if (bad || NR != 3) exit 1 }
     '
 echo "rime_ice: 3 candidate deduplication checks passed"
+
+# Select by text on a copy, then check the next use. Include commands which
+# share their spelling with real words. No selected result goes into config.
+printf '%s\n' $'nl\t奶酪\tshort' $'dt\t地铁\tshort' $'yanh\t焰火\tmixed' $'a\t阿\tsingle' |
+    "$@" --repeat | awk -F '\t' '
+        $2 > 1 && $3 == 1 && $4 == 1 { learned++ }
+        $2 == 1 { already++ }
+        END { if (NR != 4 || !learned || learned+already != 4) exit 1 }
+    '
+echo "rime_ice: 4 repeated selection checks passed"

@@ -15,12 +15,46 @@ static long long now_us(void) {
     return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
 }
 
+// Only in a test copy. Explicitly choose one result, then measure the same
+// input once more. A partial match that did not commit the target is excluded.
+static int rank_of(RimeApi *api, RimeSessionId id, const char *want) {
+    RimeCandidateListIterator it = {0};
+    int result = 0;
+    if (api->candidate_list_begin(id, &it)) {
+        for (int i = 1; i <= 60 && api->candidate_list_next(&it); ++i) {
+            if (!strcmp(want, it.candidate.text)) { result = i; break; }
+        }
+        api->candidate_list_end(&it);
+    }
+    return result;
+}
+
+static void repeat_choice(RimeApi *api, RimeSessionId id, const char *keys,
+                          const char *want, const char *group) {
+    api->simulate_key_sequence(id, keys);
+    int before = rank_of(api, id, want), selected = 0, after = 0;
+    if (before > 1 && api->select_candidate(id, (size_t)before - 1)) {
+        RIME_STRUCT(RimeCommit, commit);
+        if (api->get_commit(id, &commit)) {
+            selected = !strcmp(want, commit.text);
+            api->free_commit(&commit);
+        }
+        if (selected) {
+            api->clear_composition(id);
+            api->simulate_key_sequence(id, keys);
+            after = rank_of(api, id, want);
+        }
+    }
+    printf("%s\t%d\t%d\t%d\n", group, before, selected, after);
+}
+
 int main(int argc, char **argv) {
     int commits = argc == 4 && !strcmp(argv[3], "--commit");
-    if ((argc != 3 && !commits) || argv[1][0] != '/' || argv[2][0] != '/' ||
+    int repeat = argc == 4 && !strcmp(argv[3], "--repeat");
+    if ((argc != 3 && !commits && !repeat) || argv[1][0] != '/' || argv[2][0] != '/' ||
         chdir(argv[1]) || access("build/rime_ice.schema.yaml", R_OK) ||
         !access(".git", F_OK) || !access("installation.yaml", F_OK)) {
-        fprintf(stderr, "usage: %s ABSOLUTE_TEST_DIR ABSOLUTE_SHARED_DIR [--commit]\n", argv[0]);
+        fprintf(stderr, "usage: %s ABSOLUTE_TEST_DIR ABSOLUTE_SHARED_DIR [--commit|--repeat]\n", argv[0]);
         return 2;
     }
     void *lib = dlopen("librime.so.1", RTLD_NOW | RTLD_GLOBAL);
@@ -72,6 +106,10 @@ int main(int argc, char **argv) {
             fprintf(stderr, "invalid replay row\n");
             rc = 2;
             break;
+        }
+        if (repeat) {
+            repeat_choice(api, id, keys, want, group);
+            continue;
         }
         printf("%s\t%s\t%s\t", keys, want, group);
         for (const char *p = keys; *p; ++p) {
