@@ -1,6 +1,16 @@
 # 在 rime_ice.custom.yaml 的 patch 中按需引入。只影响雾凇全拼。
 patch:
   short_rank/enabled: true
+  # 避免长词筛选和短码排序反复向后取候选。
+  long_word_filter/scan_limit: 10
+  # 用全角括号标记原始注释供纠错匹配，展示时再添加半角括号。
+  translator/keep_comments: true
+  translator/pinyin_style: "[{comment}]"
+  translator/comment_format:
+    - "xform/([jqxy])v/$1u/"
+    - "xform/([nl])v/$1ü/"
+    - "xform/([nl])ue/$1üe/"
+    - "xform/^(.*)$/［$1］/"
   # 沿用 others/recipes/grammar.recipe.yaml 的万象简体参数
   grammar:
     language: wanxiang-lts-zh-hans
@@ -13,4 +23,4 @@ patch:
   translator/contextual_suggestions: false
   translator/max_homophones: 8
   translator/max_sentences: 3
-  translator/sentence_cutoff_threshold: 0.01
+  translator/sentence_cutoff_threshold: 0.25

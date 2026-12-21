@@ -11,9 +11,10 @@ function M.init(env)
     env.name_space = env.name_space:gsub("^*", "")
     M.count = config:get_int(env.name_space .. "/count") or 2
     M.idx = config:get_int(env.name_space .. "/idx") or 4
+    env.scan_limit = config:get_int(env.name_space .. "/scan_limit") or 50
 end
 
-function M.func(input)
+function M.func(input, env)
     local l = {}
     local firstWordLength = 0 -- 记录第一个候选词的长度，提前的候选词至少要比第一个候选词长
     local done = 0         -- 记录筛选了多少个词条(只提升 count 个词的权重)
@@ -35,8 +36,8 @@ function M.func(input)
             yield(cand)
             done = done + 1
         end
-        -- 找齐了或者 l 太大了，就不找了，一般前 50 个就够了
-        if done == M.count or #l > 50 then
+        -- 可选扫描上限，默认沿用原方案。
+        if done == M.count or #l > env.scan_limit then
             break
         end
     end
