@@ -29,21 +29,25 @@ static int rank_of(RimeApi *api, RimeSessionId id, const char *want) {
     return result;
 }
 
+// Never infer success from a highlighted segment. Require the whole commit.
+static int select_text(RimeApi *api, RimeSessionId id, int rank, const char *want) {
+    if (rank <= 0 || !api->select_candidate(id, (size_t)rank - 1)) return 0;
+    RIME_STRUCT(RimeCommit, commit);
+    if (!api->get_commit(id, &commit)) return 0;
+    int correct = !strcmp(want, commit.text);
+    api->free_commit(&commit);
+    return correct;
+}
+
 static void repeat_choice(RimeApi *api, RimeSessionId id, const char *keys,
                           const char *want, const char *group, const char *next) {
     api->simulate_key_sequence(id, keys);
     int before = rank_of(api, id, want), selected = 0, after = 0;
-    if (before > 0 && (next || before > 1) && api->select_candidate(id, (size_t)before - 1)) {
-        RIME_STRUCT(RimeCommit, commit);
-        if (api->get_commit(id, &commit)) {
-            selected = !strcmp(want, commit.text);
-            api->free_commit(&commit);
-        }
-        if (selected) {
-            api->clear_composition(id);
-            api->simulate_key_sequence(id, next ? next : keys);
-            after = rank_of(api, id, want);
-        }
+    if (next || before > 1) selected = select_text(api, id, before, want);
+    if (selected) {
+        api->clear_composition(id);
+        api->simulate_key_sequence(id, next ? next : keys);
+        after = rank_of(api, id, want);
     }
     printf("%s\t%d\t%d\t%d\n", group, before, selected, after);
 }
@@ -51,10 +55,11 @@ static void repeat_choice(RimeApi *api, RimeSessionId id, const char *keys,
 int main(int argc, char **argv) {
     int commits = argc == 4 && !strcmp(argv[3], "--commit");
     int repeat = argc == 4 && !strcmp(argv[3], "--repeat");
-    if ((argc != 3 && !commits && !repeat) || argv[1][0] != '/' || argv[2][0] != '/' ||
+    int learn = argc == 4 && !strcmp(argv[3], "--learn");
+    if ((argc != 3 && !commits && !repeat && !learn) || argv[1][0] != '/' || argv[2][0] != '/' ||
         chdir(argv[1]) || access("build/rime_ice.schema.yaml", R_OK) ||
         !access(".git", F_OK) || !access("installation.yaml", F_OK)) {
-        fprintf(stderr, "usage: %s ABSOLUTE_TEST_DIR ABSOLUTE_SHARED_DIR [--commit|--repeat]\n", argv[0]);
+        fprintf(stderr, "usage: %s ABSOLUTE_TEST_DIR ABSOLUTE_SHARED_DIR [--commit|--repeat|--learn]\n", argv[0]);
         return 2;
     }
     void *lib = dlopen("librime.so.1", RTLD_NOW | RTLD_GLOBAL);
@@ -106,6 +111,15 @@ int main(int argc, char **argv) {
             fprintf(stderr, "invalid replay row\n");
             rc = 2;
             break;
+        }
+        if (learn) {
+            // Keep this session alive across separate commits and queries.
+            int choose = !strcmp(group, "select");
+            if (!choose && strcmp(group, "peek")) { rc = 2; break; }
+            api->simulate_key_sequence(id, keys);
+            int rank = rank_of(api, id, want);
+            printf("%s\t%d\t%d\n", group, rank, choose && select_text(api, id, rank, want));
+            continue;
         }
         if (repeat) {
             char *next = strtok(NULL, "\t");

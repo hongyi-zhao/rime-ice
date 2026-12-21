@@ -62,3 +62,32 @@ printf '%s\n' $'youyi\t友谊\tshort\tyy' $'xiagu\t峡谷\tshort\txg' $'xiuxian\
         END { if (NR != 3 || reachable != 3) exit 1 }
     '
 echo "rime_ice: 3 alternate spelling checks passed"
+
+# Build an absent phrase from three separate full-pinyin commits. Looking at
+# the suggestion must not teach it. Selecting it should survive a fresh engine.
+parts() {
+    printf '%s\n' $'qing\t青\tselect' $'zhu\t竹\tselect' $'yuan\t院\tselect'
+}
+peek=$'qzy\t青竹院\tpeek'
+{
+    parts
+    printf '%s\n' "$peek" $'qzhy\t青竹院\tpeek' $'qingzy\t青竹院\tpeek'
+} | "$@" --learn | awk -F '\t' '
+    NR<=3 && $3==1 {pieces++}
+    NR>3 && $2==2 {suggested++}
+    END {if (NR!=6 || pieces!=3 || suggested!=3) exit 1}
+    '
+{
+    printf '%s\n' "$peek"
+    parts
+    printf '%s\n' $'qzy\t青竹院\tselect'
+} | "$@" --learn | awk -F '\t' '
+    NR==1 && $2!=0 {bad=1}
+    NR>1 && $3==1 {commits++}
+    END {if (bad || NR!=5 || commits!=4) exit 1}
+    '
+printf '%s\n' "$peek" $'qingzhuyuan\t青竹院\tpeek' | "$@" --learn | awk -F '\t' '
+    $2!=1 {bad=1}
+    END {if (bad || NR!=2) exit 1}
+    '
+echo "rime_ice: separate commits, temporary suggestion and durable learning passed"

@@ -1,6 +1,9 @@
 # 在 rime_ice.custom.yaml 的 patch 中按需引入。只影响雾凇全拼。
 patch:
   short_rank/enabled: true
+  # 分次选字按实际音节提供临时候选，确认后由主翻译器学习。
+  recent_phrases/dictionary: rime_ice
+  recent_phrases/enable_user_dict: false
   # 避免长词筛选和短码排序反复向后取候选。
   long_word_filter/scan_limit: 10
   # 用全角括号标记原始注释供纠错匹配，展示时再添加半角括号。

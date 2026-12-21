@@ -1,5 +1,6 @@
 -- 按键型融合字词频率、字幕语境覆盖度、原始排名及 Rime 的学习信号。
--- 短期学习只在此引擎内生效，不记日志、不合成候选。
+-- 短期记忆只在此引擎内生效。分次上屏的完整拼音由 recent_phrases 处理。
+local recent_phrases = require("recent_phrases")
 local M = {}
 local prior
 local profiles = {
@@ -69,6 +70,7 @@ local function rememberable(c, code)
 end
 
 local function remember(env, ctx)
+    recent_phrases.commit(env.joined, ctx)
     local slot = env.turn % 32 + 1
     env.turn = env.turn + 1
     local old = env.ring[slot]
@@ -98,6 +100,7 @@ end
 function M.init(env)
     local config = env.engine.schema.config
     if not config:get_bool("short_rank/enabled") or not load_prior() then return end
+    env.joined = recent_phrases.init(env.engine)
     env.page_size = config:get_int("menu/page_size") or 5
     env.ring, env.recent, env.words, env.turn = {}, {}, {}, 0
     env.connection = env.engine.context.commit_notifier:connect(function(ctx) remember(env, ctx) end)
@@ -105,6 +108,7 @@ end
 
 function M.fini(env)
     if env.connection then env.connection:disconnect() end
+    recent_phrases.fini(env.joined)
 end
 
 local function weight(c, i, p, env, recent)
@@ -140,6 +144,16 @@ end
 function M.func(input, env)
     local ctx = env.engine.context
     local code = ctx.input
+    local extra = recent_phrases.lookup(env.joined, ctx)
+    local emit = yield
+    if extra then
+        -- 一次只加一项，保留首选，已有的同名候选由后面的 uniquifier 合并。
+        emit = function(c)
+            emit = yield
+            yield(c)
+            if c.start == 0 and c.text ~= extra.text then yield(extra) end
+        end
+    end
     env.active = nil
     if env.recent and #code <= 8 and code:match("^[a-z]+$")
         and ctx.caret_pos == #code and not ctx:get_option("traditionalization")
@@ -153,7 +167,7 @@ function M.func(input, env)
                 if #code >= 2 then p = profile(c, code) end
                 -- 日期等快捷码默认原样保留。主动改选同码中文时仅移动所选项。
                 if not p and recent then p = profiles.shortcut end
-                if not p then yield(c) break end
+                if not p then emit(c) break end
                 -- 默认保留原首选，用户刚刚主动改选同码时才允许调整。
                 buffer[1] = { candidate = c, index = 1, score = 50 }
             elseif c.start ~= 0 or c._end ~= #code then
@@ -166,10 +180,10 @@ function M.func(input, env)
             end
         end
         table.sort(buffer, earlier)
-        for _, item in ipairs(buffer) do yield(item.candidate) end
-        if remainder then yield(remainder) end
+        for _, item in ipairs(buffer) do emit(item.candidate) end
+        if remainder then emit(remainder) end
     end
-    for c in input:iter() do yield(c) end
+    for c in input:iter() do emit(c) end
 end
 
 return M
