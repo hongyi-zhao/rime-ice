@@ -30,6 +30,7 @@ def main(out):
     endings = Counter()
     modifiers = Counter()
     domain = set()
+    native = set()
 
     def nominal(word):
         tag = words.get(word, (0, ""))[1]
@@ -43,6 +44,9 @@ def main(out):
                 word = row.partition("\t")[0]
                 if not HAN.fullmatch(word):
                     continue
+                if word in native:
+                    continue
+                native.add(word)
                 for start in range(1, len(word) - 1):
                     tail = word[start:]
                     left = word[:start]
@@ -72,14 +76,43 @@ def main(out):
                         for pos in range(1, start - 1):
                             endings[word[pos:]] += 1
 
+    # Trust an additional Rime compound if its parts are also headwords.
+    # Whole sentences occur in these dictionaries too. Require a nominal
+    # head or an attested nominal modifier followed by an action noun.
+    compounds = set()
+    for word in native:
+        if word in words or word in domain:
+            continue
+        if words.get(word[0], (0, ""))[1].startswith(("r", "u", "y")):
+            continue
+        for cut in range(2, len(word) - 1):
+            left, right = word[:cut], word[cut:]
+            if right not in native:
+                continue
+            freq, tag = words.get(left, (0, ""))
+            if left not in native:
+                # A technical modifier can itself consist of two headwords.
+                if not nominal(right) or not any(
+                        nominal(left[:i]) and left[i:] in native for i in range(2, cut - 1)):
+                    continue
+            if not (nominal(left) or tag in {"a", "b", "z", ""} or (tag == "v" and freq <= 500)):
+                continue
+            tail_tag = words.get(right, (0, ""))[1]
+            if nominal(right) or tail_tag == "v" or (not tail_tag and nominal(right[-1])):
+                compounds.add(word)
+                break
+
     for word, left in joins.items():
-        if left in domain and endings[word] >= 2:
+        if (left in domain or word in compounds) and endings[word] >= 2:
             words[word] = (endings[word], "nc")
     for word in domain:
         words.setdefault(word, (1, "nz"))
     for word, count in modifiers.items():
         if count >= 3:
             words.setdefault(word, (count, "nz"))
+
+    for word in compounds:
+        words.setdefault(word, (1, "nd"))
 
     # Index by the last two code points. The Lua reader compares the complete
     # text, so collisions do not change a segmentation or impose a length cap.

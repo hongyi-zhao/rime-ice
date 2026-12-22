@@ -41,13 +41,19 @@ function M.extend(db, line, ch)
     local chars, paths = line.chars, line.paths
     local i = #chars + 1
     chars[i] = ch
+    local compound
     local best, score = unknown, paths[i - 1].score + unknown.cost
     local function consider(key)
         for _, item in ipairs(bucket(db, key % 65536)) do
             local start = i - item.n
-            if start >= 0 and paths[start].score + item.cost < score
+            if start >= 0 and (item.tag == "nd" or paths[start].score + item.cost < score)
                 and table.concat(chars, "", start + 1, i) == item.text then
-                best, score = item, paths[start].score + item.cost
+                if item.tag == "nd" then
+                    -- 次级证据只在完整词界上使用，避免提前截取一个长词的前缀。
+                    if not compound or start + 1 < compound then compound = start + 1 end
+                else
+                    best, score = item, paths[start].score + item.cost
+                end
             end
         end
     end
@@ -56,7 +62,7 @@ function M.extend(db, line, ch)
         consider(last)
         if i > 1 then consider(137 * utf8.codepoint(chars[i - 1]) + last) end
     end
-    paths[i] = { item = best, score = score, prev = i - best.n }
+    paths[i] = { item = best, score = score, prev = i - best.n, compound = compound }
 end
 
 -- 先在词图中选好完整词，再判断虚词，避免把专名内部的连接词拆开。
@@ -115,9 +121,14 @@ function M.term(line, last, first)
         at, next_item = edge.prev, item
         if first and at == first - 1 then break end
     end
-    if certain and head and at < last - right.n then
-        return at + 1, true
+    local compound = paths[last].compound
+    if compound and ((first and first ~= compound) or (line.start and not line.start[compound])) then
+        compound = nil
     end
+    if certain and head and at < last - right.n then
+        return math.min(at + 1, compound or last), true
+    end
+    if compound and compound <= last - right.n + 1 then return compound, true end
     if right.n > 1 and (noun(right) or right.tag == "i" or right.tag == "l"
         or right.tag == "v" or right.tag == "vb" or right.tag == "a") and (not first or first == last - right.n + 1) then
         return last - right.n + 1, true
