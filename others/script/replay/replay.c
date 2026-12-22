@@ -93,6 +93,17 @@ int main(int argc, char **argv) {
         if (!*line || *line == '#') continue;
         api->clear_composition(id);
         if (learn && line[0] == '{') {
+            if (!strcmp(line, "{Private}") || !strcmp(line, "{Normal}")) {
+                api->set_option(id, "incognito", !strcmp(line, "{Private}"));
+                continue;
+            }
+            if (!strcmp(line, "{Period}")) {
+                RIME_STRUCT(RimeCommit, mark);
+                api->process_key(id, '.', 0);
+                if (!api->get_commit(id, &mark)) { rc = 1; break; }
+                api->free_commit(&mark);
+                continue;
+            }
             // The editor handles these keys between commits. Send both events to Rime.
             int key;
             if (!strcmp(line, "{Return}")) key = 0xff0d;
@@ -117,7 +128,7 @@ int main(int argc, char **argv) {
         char *keys = strtok(line, "\t");
         char *want = strtok(NULL, "\t");
         char *group = strtok(NULL, "\t");
-        if (!keys || !want || !group || strlen(keys) > 128 ||
+        if (!keys || !want || !group ||
             strspn(keys, "abcdefghijklmnopqrstuvwxyz'") != strlen(keys)) {
             fprintf(stderr, "invalid replay row\n");
             rc = 2;
@@ -134,8 +145,7 @@ int main(int argc, char **argv) {
         }
         if (repeat) {
             char *next = strtok(NULL, "\t");
-            if (next && (strlen(next) > 128 ||
-                         strspn(next, "abcdefghijklmnopqrstuvwxyz'") != strlen(next))) {
+            if (next && (strspn(next, "abcdefghijklmnopqrstuvwxyz'") != strlen(next))) {
                 fprintf(stderr, "invalid alternate spelling\n");
                 rc = 2;
                 break;

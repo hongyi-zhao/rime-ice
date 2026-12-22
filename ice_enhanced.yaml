@@ -1,7 +1,8 @@
 # 在 rime_ice.custom.yaml 的 patch 中按需引入。只影响雾凇全拼。
 patch:
   short_rank/enabled: true
-  # 分次选字按实际音节提供临时候选，确认后由主翻译器学习。
+  # 包装全拼翻译器，所有写入经由同一个原生用户词典实例。只读副本负责解码。
+  engine/translators/@1: lua_translator@*recent_phrases@translator
   recent_phrases/dictionary: rime_ice
   recent_phrases/enable_user_dict: false
   # 避免长词筛选和短码排序反复向后取候选。

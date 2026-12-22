@@ -111,3 +111,52 @@ printf '%s\n' "$peek" $'qingzhuyuan\t青竹院\tpeek' | "$@" --learn | awk -F '\
     END {if (bad || NR!=2) exit 1}
     '
 echo "rime_ice: separate commits, temporary suggestion and durable learning passed"
+
+# Ten characters in eight commits. A private session must leave no joined
+# candidate. In normal mode no whole-word selection precedes the restart.
+long_parts() {
+    printf '%s\n' $'qing\t青\tselect' $'zhu\t竹\tselect' $'yun\t云\tselect' $'feng\t峰\tselect' \
+        $'xing\t星\tselect' $'hai\t海\tselect' $'yanjiu\t研究\tselect' $'zhongxin\t中心\tselect'
+}
+long_peek=$'qzyfxhyjzx\t青竹云峰星海研究中心\tpeek'
+{
+    echo '{Private}'
+    long_parts
+    printf '%s\n' '{Return}' '{Normal}' "$long_peek"
+} | "$@" --learn | awk -F '\t' '
+    NR<=8 && $3==1 {n++}
+    END {if (NR!=9 || n!=8 || $2!=0) exit 1}'
+{
+    long_parts
+    printf '%s\n' '{Return}' "$long_peek" $'qzhyfxhyjzhx\t青竹云峰星海研究中心\tpeek' \
+        $'qingzyfxhyjzx\t青竹云峰星海研究中心\tpeek'
+} | "$@" --learn | awk -F '\t' '
+    NR<=8 && $3==1 {n++}
+    NR>8 && $2>0 && $2<=2 {found++}
+    END {if (NR!=11 || n!=8 || found!=3) exit 1}'
+printf '%s\n' "$long_peek" $'qingzhuyunfengxinghaiyanjiuzhongxin\t青竹云峰星海研究中心\tpeek' |
+    "$@" --learn | awk -F '\t' '$2<1 || $2>2 {bad=1} END {if (bad || NR!=2) exit 1}'
+echo "rime_ice: privacy, ten-character learning, mixed spelling and restart passed"
+
+# Recover the two initials s and h even if the speller prefers the digraph.
+printf '%s\n' $'shan\t山\tselect' $'hai\t海\tselect' $'tu\t图\tselect' $'shu\t书\tselect' \
+    $'guan\t馆\tselect' '{Period}' | "$@" --learn |
+    awk -F '\t' '$3!=1 {bad=1} END {if (bad || NR!=5) exit 1}'
+printf 'shtsg\t山海图书馆\tselect\n' | "$@" --learn |
+    awk -F '\t' 'END {if (NR!=1 || $2>2 || $3!=1) exit 1}'
+echo "rime_ice: punctuation, ambiguous initials and selection after restart passed"
+
+# Exercise the replay reader and the learner beyond 8 commits and 128 keys.
+name='' initials='' full=''
+for ((i=0; i<17; ++i)); do
+    name+=青竹
+    initials+=qz
+    full+=qingzhu
+done
+{
+    for ((i=0; i<17; ++i)); do printf 'qing\t青\tselect\nzhu\t竹\tselect\n'; done
+    printf 'yan\t研\tselect\njiu\t究\tselect\nzhong\t中\tselect\nxin\t心\tselect\n{Return}\n'
+} | "$@" --learn | awk -F '\t' '$3!=1 {bad=1} END {if (bad || NR!=38) exit 1}'
+printf '%s\t%s\tpeek\n' "$initials"yjzx "$name"研究中心 "$full"yanjiuzhongxin "$name"研究中心 |
+    "$@" --learn | awk -F '\t' '$2<1 || $2>2 {bad=1} END {if (bad || NR!=2) exit 1}'
+echo "rime_ice: 38 separate commits and 133 full-pinyin keys passed"

@@ -1,0 +1,110 @@
+"""Compile a local, suffix-indexed segmentation lexicon. Never read user data."""
+from collections import Counter
+from importlib.resources import files
+import math
+from pathlib import Path
+import re
+import struct
+import sys
+
+ROOT = Path(__file__).resolve().parents[3]
+HAN = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]+")
+BUCKETS = 65536
+
+
+def main(out):
+    # jieba 0.42.1 supplies word frequencies and part-of-speech tags. Only
+    # source lexicons contribute evidence for productive nominal suffixes.
+    words = {}
+    with files("jieba").joinpath("dict.txt").open(encoding="utf8") as dictionary:
+        for row in dictionary:
+            word, frequency, tag = row.split()
+            if HAN.fullmatch(word):
+                words[word] = (int(frequency), tag)
+    total = sum(n for n, _ in words.values())
+    heads = {word for word, (_, tag) in words.items()
+             if tag in {"n", "nt", "nz", "vn"} and len(word) > 1}
+    productivity = Counter()
+    expansions = Counter()
+    joins = {}
+    endings = Counter()
+    modifiers = Counter()
+    domain = set()
+
+    def nominal(word):
+        tag = words.get(word, (0, ""))[1]
+        return tag.startswith("n") or tag in {"j", "l", "vn"}
+
+    for name in ("base", "ext", "tencent", "others"):
+        with (ROOT / "cn_dicts" / f"{name}.dict.yaml").open(encoding="utf8") as table:
+            for row in table:
+                if "\t" not in row:
+                    continue
+                word = row.partition("\t")[0]
+                if not HAN.fullmatch(word):
+                    continue
+                for start in range(1, len(word) - 1):
+                    tail = word[start:]
+                    left = word[:start]
+                    # Corroborate nested terms with actual longer forms from
+                    # the dictionaries, independent of how the user types them.
+                    if start > 1 and nominal(left) and nominal(tail):
+                        if word not in words:
+                            domain.add(word)
+                    if tail in heads:
+                        productivity[tail] += 1
+                        if start > 1:
+                            expansions[left] += 1
+                        # A verb can be a modifier inside a recurring compound.
+                        # Count distinct surrounding forms, not the raw frequency
+                        # of the verb in isolation.
+                        for pos in range(start - 1):
+                            if words.get(word[pos:start], (0, ""))[1] == "v":
+                                modifiers[word[pos:]] += 1
+                    if words.get(tail, (0, ""))[1] == "v" and start > 1:
+                        if word not in words and nominal(left) and name == "base":
+                            domain.add(word)
+                        # A nominal root followed by two actions is ambiguous.
+                        # Use it only when both the shorter nested term and
+                        # independent longer derivatives exist in the corpus.
+                        if word not in words:
+                            joins[word] = left
+                        for pos in range(1, start - 1):
+                            endings[word[pos:]] += 1
+
+    for word, left in joins.items():
+        if left in domain and endings[word] >= 2:
+            words[word] = (endings[word], "nc")
+    for word in domain:
+        words.setdefault(word, (1, "nz"))
+    for word, count in modifiers.items():
+        if count >= 3:
+            words.setdefault(word, (count, "nz"))
+
+    # Index by the last two code points. The Lua reader compares the complete
+    # text, so collisions do not change a segmentation or impose a length cap.
+    buckets = [bytearray() for _ in range(BUCKETS)]
+    for word, (freq, tag) in sorted(words.items()):
+        if len(word) > 1 and freq <= 10:
+            if words.get(word[-1], (0, ""))[1] == "y":
+                continue  # Leave a final modal particle as its own boundary.
+            if words.get(word[0], (0, ""))[1] == "zg" and words.get(word[1:], (0, ""))[1] == "a":
+                continue  # An intensifier followed by an adjective.
+        if len(word) > 1 and tag in {"m", "v"} and freq <= 500 and expansions[word] >= 4:
+            if tag != "m" or words.get(word[-1], (0, ""))[1] != "q":
+                tag += "b"  # Candidate attributive usage before a noun.
+        key = (ord(word[-1]) + (137 * ord(word[-2]) if len(word) > 1 else 0)) % BUCKETS
+        score = round(100 * math.log(total / max(1, freq)))
+        heads_seen = max((productivity[word[i:]] for i in range(len(word) - 1)), default=0)
+        buckets[key].extend(f"{word}\t{tag}\t{score}\t{heads_seen}\n".encode())
+    out.write(b"ICESEG1\n")
+    offset = 8 + (BUCKETS + 1) * 4
+    for bucket in buckets:
+        out.write(struct.pack("<I", offset))
+        offset += len(bucket)
+    out.write(struct.pack("<I", offset))
+    out.writelines(buckets)
+
+
+if __name__ == "__main__":
+    main(sys.stdout.buffer)
