@@ -101,7 +101,7 @@ function M.extend(db, line, ch)
     local chars, paths = line.chars, line.paths
     local i = #chars + 1
     chars[i] = ch
-    local compound
+    local compound, nominal_suffix
     local best, score = unknown, paths[i - 1].score + unknown.cost
     local value, endings, initial, following = 0, 0, 0, 0
     local function consider(key)
@@ -109,6 +109,7 @@ function M.extend(db, line, ch)
         for _, n in ipairs(entries.lengths) do
             local start = i - n
             local item = start >= 0 and entries[n][table.concat(chars, "", start + 1, i)]
+            if item and n > 1 and item.tag:sub(1, 1) == "n" then nominal_suffix = true end
             if item and (item.tag == "nd" or paths[start].score + item.cost < score) then
                 if item.tag == "nd" then
                     -- 次级证据只在完整词界上使用，避免提前截取一个长词的前缀。
@@ -127,7 +128,7 @@ function M.extend(db, line, ch)
         consider(last)
         if i > 1 then consider(137 * utf8.codepoint(chars[i - 1]) + last) end
     end
-    paths[i] = { item = best, score = score, prev = i - best.n, compound = compound }
+    paths[i] = { item = best, score = score, prev = i - best.n, compound = compound, nominal_suffix = nominal_suffix }
     if db then
         local edge = paths[i]
         extend_name(paths, edge, value, endings)
@@ -174,11 +175,147 @@ local function overlap(paths, edge, at, following)
     return false
 end
 
+-- 中间的动作词可能修饰机构或职务，也可能是句子的谓语。
+-- 看它能否和右边的中心语、相邻动词构成一个名词性成分。
+local function modifies(item, before, after, right)
+    local head = right.tag == "n" and right.heads >= 8
+    if after == right then
+        if head and (item.cost >= 950 or before.n == 1) then return true end
+        if right.n == 1 and right.tag:sub(1, 1) == "n" then return true end
+    end
+    if item.cost < 1000 then return false end
+    return right.tag == "a" or (head and after.n > 1
+        and (after.tag:sub(1, 1) == "v" or before.tag:sub(1, 1) == "v"))
+end
+
+-- 词频代价越高，词素独立用作日常谓语的证据越弱。先排除明确的
+-- 句法边界，再判断姓名用字，避免一个兼作虚词的字截断整个名字。
+local function clause(item, before, after, lead)
+    local tag, cost = item.tag, item.cost
+    local pos = tag:sub(1, 1)
+    if pos == "r" then
+        local surname = not before and cost >= 900 and lead > 0
+        local tagged = not after and before and before.cost >= 1500 and before.heads > 0
+        return not (surname or tagged)
+    end
+    if pos == "y" or pos == "e" or pos == "w" or tag == "ul" or tag == "ug" or tag == "uz"
+        or (tag == "t" and item.n > 1 and cost < 1250)
+        or (pos == "d" and item.n > 1 and cost < 1150)
+        or (pos == "c" and not connectors[item.text]) then return true end
+    return not before and tag == "v" and after and after.tag == "ns" and after.n > 1 and cost < 1000
+end
+
+-- 不能让另一条专名路径靠累计分数越过明确的谓语。保留谓语右侧的独立词。
+local function predicate(paths, at, before, after, right)
+    if not before then return false end
+    local step = paths[at]
+    local item = step.item
+    if not after then
+        return item.tag == "v" and item.n > 1 and before.tag == "n" and before.n > 1 and before.cost < 1000
+    end
+    if item.n < 2 or before.n < 2 or after.n < 2 then return false end
+    if item.tag == "vn" and before.tag == "nr" and after.tag == "n" then
+        local title = paths[paths[step.prev].prev].item
+        return title and title.tag == "n" and title.heads > 0
+    end
+    if after.tag ~= "ns" then return false end
+    if item.tag == "v" then return not modifies(item, before, after, right) end
+    -- 低频专名也可能把两个动词合在一起，检查它的另一条分词路径。
+    if item.tag == "nz" and before.tag == "n" then
+        for i = step.prev + 1, at - 1 do
+            local part = paths[i]
+            if part.prev == step.prev and part.item.n > 1 and part.item.tag == "v" then return true end
+        end
+    end
+    return false
+end
+
+-- 逐字或分片选定的独立名称可以有另一种切分。只在段末回溯一次，
+-- 只提出整个跨度，不枚举前缀或把段内的任意相邻词拼在一起。
+local function isolated(line, last)
+    local paths, right = line.paths, line.paths[last].item
+    local at, count, nouns, rare = last, 0, 0, 0
+    local attributive = false
+    local after, simple, proper, action = nil, true, false, false
+    local lead = paths[1].initial
+    while at > 0 do
+        local step = paths[at]
+        local item, before = step.item, paths[step.prev].item
+        local tag, cost = item.tag, item.cost
+        if predicate(paths, at, before, after, right) then return false, at end
+        if tag == "p" and before and after and not connectors[item.text] and (before.n > 1 or after.n > 1)
+            and (after ~= right or before.cost < 1000 or after.cost < 1000) then
+            return false, cost < 900 and at or nil
+        end
+        if clause(item, before, after, lead) then return false end
+        if tag == "uj" and right.tag == "n" and right.heads >= 8 and noun(before) then attributive = true end
+        if item.n > 1 then simple = false end
+        if tag:sub(1, 1) == "n" and tag ~= "n" and tag ~= "ng" then proper = true end
+        if noun(item) then nouns = nouns + 1 end
+        if cost >= 1000 then rare = rare + 1 end
+        if (tag == "v" and item.n == 1 and cost < 730) or (tag == "d" and cost < 950)
+            or (tag == "zg" and cost < 800 and after) or (tag == "m" and item.n > 1 and cost < 900)
+            or (not before and tag == "v" and cost < 800 and after and after.n > 1) then
+            action = true
+        end
+        if tag == "v" and before and after and not attributive then
+            if item.n > 1 then
+                if not modifies(item, before, after, right) then return false end
+            elseif (before.tag == "n" and before.n > 1 and cost < 950)
+                or (after.n > 1 and after.tag == "nz" and cost < 800) then
+                action = true
+            end
+        end
+        count, after, at = count + 1, item, step.prev
+    end
+    local root, left = after, paths[paths[last].prev].item
+    if count == 1 then return right.tag == "z" and right.cost >= 1200 end
+    if simple then
+        local given = (paths[last].following - paths[1].following) / (last - 1)
+        return (lead >= 150 or given > 0 or (rare > 0 and not action))
+            and not (right.tag == "v" and right.cost < 640)
+    end
+    if action then return false end
+    -- 两个完整词需要额外构词证据。单字后缀可与前词末尾重叠。
+    if root.tag == "v" and right.tag == "n" and left.tag == "vn" then return true end
+    if count == 2 then
+        if root.tag == "n" and right.n > 1 then return false end
+        if root.tag == "ns" and right.tag == "n" and right.n == 1 then return paths[last].nominal_suffix end
+        if root.tag == "v" then return (right.heads > 0 and right.cost >= 1000) or root.cost >= 1400 end
+        if root.tag == "z" or root.tag:sub(1, 2) == "nr" then return right.n == 1 end
+        if root.n == 1 and lead >= 180 and right.tag == "n" then return true end
+        if right.n == 1 and root.cost >= 1500 and root.tag ~= "l" then return true end
+    end
+    if count == 3 and root.n > 1 and right.n > 1 and connectors[left.text] then return false end
+    -- 位置、数量或动作词也可作专名的最后一个成分，须有匹配的前置成分。
+    if right.tag == "v" then
+        if right.n == 1 then return proper and count > 2 end
+        return (root.n == 1 and root.tag == "nr" and left.tag == "n" and right.cost > 1000)
+            or (root.tag == "nz" and nouns >= 3)
+    end
+    if right.tag == "m" then return left.tag == "s" end
+    if right.tag == "a" then return count > 2 and proper and right.n == 1 and right.cost >= 800 end
+    if right.tag == "f" then return right.cost > 900 end
+    if right.tag == "mb" then return root.tag == "z" end
+    if right.tag == "vb" then return proper end
+    if right.tag == "vn" then return false end
+    if right.tag == "j" or right.tag == "zg" or right.tag == "uv" then return rare > 0 end
+    if not noun(right) and right.tag ~= "s" and right.tag ~= "b" then return false end
+    return rare > 0 and (nouns >= 2 or right.heads > 0 or proper)
+end
+
 -- 返回词的起点和自动学习标志。first 仅在用户重输音节时指定，
 -- 允许提示尚未收录的名称。自动学习需分词命中或有名词性构词证据。
 function M.term(line, last, first)
     local paths, edge = line.paths, line.paths[last]
     local right = edge.item
+    if not first and last == #line.chars and last > 1 and edge.initial and line.stop[last] ~= 1 then
+        edge.whole, edge.predicate = isolated(line, last)
+        if edge.whole then return 1, true end
+    end
+    local limit = edge.predicate or 0
+    if first and first <= limit then return end
+    if first == 1 and edge.whole then return first, false end
     -- 用户主动按同一段的完整音节重输时，可以放宽专名阈值。仅供提示。
     if first and (first == edge.name or first == edge.suggest
         or (first == 1 and last == #line.chars and not edge.barrier and edge.sum
@@ -192,7 +329,7 @@ function M.term(line, last, first)
     if right.tag:sub(1, 1) == "n" and right.heads >= 4 and left and left.tag == "ns"
         and left.n > 1 then head = true end
     local at, certain, next_item = last, true, nil
-    while at > 0 and (head or first) do
+    while at > limit and (head or first) do
         local step = paths[at]
         if first and step.prev < first - 1 then break end
         local item = step.item
@@ -215,7 +352,8 @@ function M.term(line, last, first)
     local compound = edge.compound
     if compound and edge.barrier and edge.barrier > compound then compound = nil end
     if edge.name and line.start[edge.name] then compound = math.min(compound or last, edge.name) end
-    if compound and ((first and first ~= compound) or (line.start and not line.start[compound])) then
+    if compound and (compound <= limit or (first and first ~= compound)
+        or (line.start and not line.start[compound])) then
         compound = nil
     end
     if certain and head and at < last - right.n then

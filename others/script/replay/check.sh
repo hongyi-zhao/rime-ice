@@ -175,3 +175,14 @@ printf '%s\n' $'bjtjbg\t北京天健宾馆\tpeek' $'gzy\t高志远\tpeek' $'ke\t
     $1!="peek" || $2<1 || $2>(NR==4 ? 10 : 2) {bad=1}
     END {if (bad || NR!=4) exit 1}'
 echo "rime_ice: embedded name, personal name and ambiguous vowel initials passed"
+
+# An ambiguous surname and a branch-office suffix can both resemble other
+# parts of speech. Commit each character exactly once, then query in a new engine.
+printf '%s\n' $'zhang\t张\tselect' $'lu\t路\tselect' '{Return}' \
+    $'jiao\t交\tselect' $'tong\t通\tselect' $'yin\t银\tselect' $'hang\t行\tselect' \
+    $'si\t四\tselect' $'chuan\t川\tselect' $'sheng\t省\tselect' $'fen\t分\tselect' \
+    $'hang\t行\tselect' '{Return}' | "$@" --learn |
+    awk -F '\t' '$3!=1 {bad=1} END {if (bad || NR!=11) exit 1}'
+printf '%s\n' $'zl\t张路\tpeek' $'jtyhscsfh\t交通银行四川省分行\tpeek' |
+    "$@" --learn | awk -F '\t' '$2<1 || $2>2 {bad=1} END {if (bad || NR!=2) exit 1}'
+echo "rime_ice: ambiguous surname and organization suffix after restart passed"

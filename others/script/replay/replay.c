@@ -17,11 +17,11 @@ static long long now_us(void) {
 
 // Only in a test copy. Explicitly choose one result, then measure the same
 // input or an alternate spelling. Exclude partial, uncommitted results.
-static int rank_of(RimeApi *api, RimeSessionId id, const char *want) {
+static int rank_of(RimeApi *api, RimeSessionId id, const char *want, int all_pages) {
     RimeCandidateListIterator it = {0};
     int result = 0;
     if (api->candidate_list_begin(id, &it)) {
-        for (int i = 1; i <= 60 && api->candidate_list_next(&it); ++i) {
+        for (int i = 1; (all_pages || i <= 60) && api->candidate_list_next(&it); ++i) {
             if (!strcmp(want, it.candidate.text)) { result = i; break; }
         }
         api->candidate_list_end(&it);
@@ -42,12 +42,12 @@ static int select_text(RimeApi *api, RimeSessionId id, int rank, const char *wan
 static void repeat_choice(RimeApi *api, RimeSessionId id, const char *keys,
                           const char *want, const char *group, const char *next) {
     api->simulate_key_sequence(id, keys);
-    int before = rank_of(api, id, want), selected = 0, after = 0;
+    int before = rank_of(api, id, want, 0), selected = 0, after = 0;
     if (next || before > 1) selected = select_text(api, id, before, want);
     if (selected) {
         api->clear_composition(id);
         api->simulate_key_sequence(id, next ? next : keys);
-        after = rank_of(api, id, want);
+        after = rank_of(api, id, want, 0);
     }
     printf("%s\t%d\t%d\t%d\n", group, before, selected, after);
 }
@@ -136,10 +136,13 @@ int main(int argc, char **argv) {
         }
         if (learn) {
             // Keep this session alive across separate commits and queries.
-            int choose = !strcmp(group, "select");
+            // Only the supplementary spelling check follows a rare character
+            // beyond the regular 60 candidates. Keep all ranking limits unchanged.
+            int all_pages = !strcmp(group, "select_all");
+            int choose = all_pages || !strcmp(group, "select");
             if (!choose && strcmp(group, "peek")) { rc = 2; break; }
             api->simulate_key_sequence(id, keys);
-            int rank = rank_of(api, id, want);
+            int rank = rank_of(api, id, want, all_pages);
             printf("%s\t%d\t%d\n", group, rank, choose && select_text(api, id, rank, want));
             continue;
         }

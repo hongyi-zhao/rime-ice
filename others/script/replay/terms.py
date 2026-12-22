@@ -72,6 +72,7 @@ BOUNDARIES = """
 老师教数学 学生今天在图书馆学习 北京和上海 北京到上海 明天去北京 会议结束
 北京机场多少钱 北京开会 北京下雨 推荐北京全聚德 饭店今天开门吗 我明天去北京天健宾馆开会
 老师去北京开会 北京天气很好 北京今天会下雨吗 这个房间很大
+家人迁回杭州 工厂迁回武汉
 """.split()
 
 
@@ -117,6 +118,70 @@ def replay(cmd, rows):
     return [row.split("\t") for row in proc.stdout.splitlines()]
 
 
+def export_words(manager, user):
+    with TemporaryDirectory(dir=user) as tmp:
+        dump = Path(tmp) / "entries.tsv"
+        subprocess.run([manager, "-e", "rime_ice", dump], cwd=user, check=True)
+        rows = dump.read_text().splitlines()
+    words = set()
+    tick = None
+    for line in rows:
+        if line.startswith("#@/tick\t"):
+            tick = int(line.split("\t")[1])
+        elif line and not line.startswith("#"):
+            text, code, count = line.split("\t")
+            if int(count) > 0:
+                words.add((text, code))
+    if tick is None:
+        raise RuntimeError("Missing user dictionary counter")
+    return words, tick
+
+
+def supplement(manager, user, cmd, retry, term_set):
+    """Check failed selections separately without changing the original sample."""
+    stream, again = [], []
+    for text, sounds in retry:
+        stream.append("{BackSpace}")
+        for ch, sound in zip(text, sounds, strict=True):
+            stream.append(f"{sound}\t{ch}\tselect_all")
+        stream.append("{Return}")
+        if text in term_set:
+            initials = "".join(s[0] for s in sounds)
+            again.append(f"{initials}\t{text}\tpeek")
+
+    results = iter(replay(cmd, stream))
+    changed, deep = 0, 0
+    for text, sounds in retry:
+        for ch, old, new in zip(text, lazy_pinyin(text), sounds, strict=True):
+            op, rank, ok = next(results)
+            if op != "select_all" or ok != "1":
+                raise RuntimeError(f"Cannot commit {ch} by {new} in {text}")
+            changed += old != new
+            deep += int(rank) > 60
+    if next(results, None) is not None:
+        raise RuntimeError("Unexpected extra selections")
+    later = replay(cmd, again) if again else []
+    words, _ = export_words(manager, user)
+    texts = {word for word, _ in words}
+    for text, sounds in retry:
+        if text in term_set:
+            if (text, " ".join(sounds)) not in words:
+                raise RuntimeError(f"Missing supplementary entry or wrong reading for {text}")
+        elif text in texts:
+            raise RuntimeError(f"Unexpected supplementary sentence entry for {text}")
+    if len(later) != len(again) or any(row[0] != "peek" for row in later):
+        raise RuntimeError("Incomplete supplementary recall check")
+    off_page = [task.split("\t")[1] for task, row in zip(again, later, strict=True)
+                if not 0 < int(row[1]) <= 10]
+    if off_page:
+        raise RuntimeError(f"重启后简拼不在首页 {off_page}")
+    recalled = len(later)
+    controls = len(retry) - len(again)
+    print(f"另测 {len(retry)} 项，改用单字读音 {changed} 次，翻过前 60 位 {deep} 次。"
+          f"补测词条及读音核对通过 {len(again)} 个，重启简拼首页 {recalled} 个。"
+          + (f"整句误学 0/{controls}。" if controls else ""))
+
+
 def main(manager, group, *cmd):
     user = Path(cmd[-2])
     if (not user.is_absolute() or not (user / "build/rime_ice.schema.yaml").is_file()
@@ -148,34 +213,41 @@ def main(manager, group, *cmd):
 
     results = iter(replay(cmd, stream))
     persisted = replay(cmd, again)
-    with TemporaryDirectory(dir=user) as tmp:
-        dump = Path(tmp) / "entries.tsv"
-        subprocess.run([manager, "-e", "rime_ice", dump], cwd=user, check=True)
-        entries = dict(line.split("\t", 1) for line in dump.read_text().splitlines() if "\t" in line)
-
+    words, tick = export_words(manager, user)
+    entries = {text for text, _ in words}
+    retry, missing, off_page = [], [], []
     hits = [0, 0, 0]
     learned, false_positives, commits = 0, [], 0
     complete = [0, 0]
     for text, later in zip(terms + sentences, persisted, strict=True):
         valid = True
-        for ch in text:
+        sounds = lazy_pinyin(text)
+        for index, ch in enumerate(text):
             op, _, ok = next(results)
             if op != "select" or ok not in ("0", "1") or (not public and ok != "1"):
                 raise RuntimeError(f"Cannot commit {ch} in {text}")
             commits += int(ok)
-            valid &= ok == "1"
+            if ok != "1":
+                valid = False
+                sounds[index] = lazy_pinyin(ch)[0]
         queries = next(results), next(results), later
         if any(row[0] != "peek" for row in queries):
             raise RuntimeError(f"Unexpected operation in {text}")
         # Some automatic readings or rare characters are absent from the
         # first 60 candidates. Report coverage separately, never as successes.
         if not valid:
+            retry.append((text, sounds))
             continue
         if text in term_set:
             complete[0] += 1
             for i, row in enumerate(queries):
                 hits[i] += 0 < int(row[1]) <= 2
-            learned += text in entries
+            if not 0 < int(later[1]) <= 10:
+                off_page.append(text)
+            if (text, " ".join(sounds)) in words:
+                learned += 1
+            else:
+                missing.append(text)
         else:
             complete[1] += 1
             if text in entries:
@@ -183,19 +255,22 @@ def main(manager, group, *cmd):
 
     if not complete[0] or (sentences and not complete[1]):
         raise RuntimeError("No complete replay for a requested category")
-    tick = int(entries["#@/tick"])
     if next(results, None) is not None or tick < commits + learned:
         raise RuntimeError("Unexpected replay length or user dictionary counter")
     print(f"{group} · 逐字上屏 {commits} 次，学习计数 {tick}。"
           f"完整上屏 {complete[0]}/{len(terms)} 个词，前两位命中量为简拼 {hits[0]}、混拼 {hits[1]}、"
-          f"重启后简拼 {hits[2]}。整词入库 {learned}。"
+          f"重启后简拼 {hits[2]}。重启简拼首页 {complete[0] - len(off_page)}，整词及读音入库 {learned}。"
           + (f"整句完整上屏 {complete[1]}/{len(sentences)}，整句入库 {len(false_positives)}。"
              if sentences else ""))
-    if false_positives:
-        print("整句误学", *false_positives)
+    if missing or false_positives or off_page:
+        raise RuntimeError(f"漏学或读音不符 {missing}，整句误学 {false_positives}，重启后简拼不在首页 {off_page}")
+    if retry:
+        supplement(manager, user, cmd, retry, term_set)
+    if public:
+        print(f"{group} · 含补测共核对 {len(terms)} 个词，{len(sentences)} 条对话，漏学 0。")
     if group == "boundaries":
         embedded = {"北京全聚德", "北京天健宾馆"}
-        if false_positives or not embedded.issubset(entries) or not term_set.issubset(entries):
+        if not embedded.issubset(entries):
             raise RuntimeError("Clause boundaries or embedded names failed")
 
 
