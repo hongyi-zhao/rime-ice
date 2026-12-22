@@ -1,8 +1,12 @@
 """Measure learning on a fresh disposable Rime profile, without selecting whole terms."""
+from hashlib import sha256
+import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from pypinyin import lazy_pinyin
 
@@ -63,6 +67,48 @@ EVERYDAY = """
 """.split()
 
 
+# Sentences with little or no evidence from pronouns and final particles.
+BOUNDARIES = """
+老师教数学 学生今天在图书馆学习 北京和上海 北京到上海 明天去北京 会议结束
+北京机场多少钱 北京开会 北京下雨 推荐北京全聚德 饭店今天开门吗 我明天去北京天健宾馆开会
+老师去北京开会 北京天气很好 北京今天会下雨吗 这个房间很大
+""".split()
+
+
+def corpus(group, archive, sample, *args):
+    """Draw evaluation data only. The index builder never imports this module."""
+    with ZipFile(archive) as z:
+        dialogs = json.loads(z.read("test.json"))
+    names = sorted({value for dialog in dialogs.values() for m in dialog["messages"]
+                    for act, domain, field, value in m["dialog_act"]
+                    if act == "Inform" and field == "名称" and domain in {"景点", "餐馆", "酒店"}
+                    and re.fullmatch("[一-龥]{5,}", value)})
+    rows = (line.split("\t") for line in Path(sample).read_text().splitlines())
+    sentences = [text for _, text, kind in rows
+                 if kind == "sentence" and re.search("[我你他她吗呢]", text)]
+    if group == "crosswoz":
+        return names, sentences, args
+
+    other, *cmd = args
+    seen = set(names + sentences)
+    terms = set()
+    with ZipFile(other) as z:
+        for row in z.read("dev.json").splitlines():
+            if not row.strip():
+                continue
+            for kind, entries in json.loads(row)["label"].items():
+                for word in entries:
+                    if word in seen:
+                        continue
+                    if group == "people":
+                        if kind == "name" and re.fullmatch("[一-龥]{2,4}", word):
+                            terms.add(word)
+                    elif re.fullmatch("[一-龥]{5,}", word):
+                        terms.add(word)
+    terms = sorted(terms, key=lambda word: sha256(word.encode()).digest())
+    return (terms if group == "people" else terms[:300]), [], cmd
+
+
 def replay(cmd, rows):
     proc = subprocess.run([*cmd, "--learn"], text=True, input="\n".join(rows) + "\n",
                           capture_output=True, check=True)
@@ -76,11 +122,19 @@ def main(manager, group, *cmd):
     if (not user.is_absolute() or not (user / "build/rime_ice.schema.yaml").is_file()
             or any((user / p).exists() for p in (".git", "installation.yaml", "rime_ice.userdb"))):
         raise ValueError("Expected an unused disposable profile")
-    terms, sentences = {
-        "names": ([p + h for h in HEADS for p in PREFIXES], SENTENCES),
-        "terms": (TERMS, MORE_SENTENCES),
-        "compounds": (COMPOUNDS, EVERYDAY),
-    }[group]
+    public = group in ("crosswoz", "cluener", "people")
+    if public:
+        terms, sentences, cmd = corpus(group, *cmd)
+    else:
+        terms, sentences = {
+            "names": ([p + h for h in HEADS for p in PREFIXES], SENTENCES),
+            "terms": (TERMS, MORE_SENTENCES),
+            "compounds": (COMPOUNDS, EVERYDAY),
+            "boundaries": (["高志远", "王小明", "北京亚奥国际酒店"], BOUNDARIES),
+        }[group]
+    term_set = set(terms)
+    if not term_set or not term_set.isdisjoint(sentences):
+        raise ValueError("Invalid terms or overlapping controls")
     stream, again = [], []
     for text in terms + sentences:
         sounds = lazy_pinyin(text)
@@ -101,30 +155,48 @@ def main(manager, group, *cmd):
 
     hits = [0, 0, 0]
     learned, false_positives, commits = 0, [], 0
+    complete = [0, 0]
     for text, later in zip(terms + sentences, persisted, strict=True):
+        valid = True
         for ch in text:
             op, _, ok = next(results)
-            if op != "select" or ok != "1":
+            if op != "select" or ok not in ("0", "1") or (not public and ok != "1"):
                 raise RuntimeError(f"Cannot commit {ch} in {text}")
-            commits += 1
-        for i, row in enumerate((next(results), next(results), later)):
-            if row[0] != "peek":
-                raise RuntimeError(f"Unexpected operation in {text}")
-            if text in terms:
+            commits += int(ok)
+            valid &= ok == "1"
+        queries = next(results), next(results), later
+        if any(row[0] != "peek" for row in queries):
+            raise RuntimeError(f"Unexpected operation in {text}")
+        # Some automatic readings or rare characters are absent from the
+        # first 60 candidates. Report coverage separately, never as successes.
+        if not valid:
+            continue
+        if text in term_set:
+            complete[0] += 1
+            for i, row in enumerate(queries):
                 hits[i] += 0 < int(row[1]) <= 2
-        if text in terms:
             learned += text in entries
-        elif text in entries:
-            false_positives.append(text)
+        else:
+            complete[1] += 1
+            if text in entries:
+                false_positives.append(text)
 
+    if not complete[0] or (sentences and not complete[1]):
+        raise RuntimeError("No complete replay for a requested category")
     tick = int(entries["#@/tick"])
     if next(results, None) is not None or tick < commits + learned:
         raise RuntimeError("Unexpected replay length or user dictionary counter")
     print(f"{group} · 逐字上屏 {commits} 次，学习计数 {tick}。"
-          f"{len(terms)} 个词的前两位命中量为简拼 {hits[0]}、混拼 {hits[1]}、重启后简拼 {hits[2]}。"
-          f"整词入库 {learned}，日常整句入库 {len(false_positives)}/{len(sentences)}。")
+          f"完整上屏 {complete[0]}/{len(terms)} 个词，前两位命中量为简拼 {hits[0]}、混拼 {hits[1]}、"
+          f"重启后简拼 {hits[2]}。整词入库 {learned}。"
+          + (f"整句完整上屏 {complete[1]}/{len(sentences)}，整句入库 {len(false_positives)}。"
+             if sentences else ""))
     if false_positives:
         print("整句误学", *false_positives)
+    if group == "boundaries":
+        embedded = {"北京全聚德", "北京天健宾馆"}
+        if false_positives or not embedded.issubset(entries) or not term_set.issubset(entries):
+            raise RuntimeError("Clause boundaries or embedded names failed")
 
 
 if __name__ == "__main__":

@@ -10,6 +10,49 @@ import sys
 ROOT = Path(__file__).resolve().parents[3]
 HAN = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]+")
 BUCKETS = 65536
+NUMBER = re.compile(r"第?[零〇一二两三四五六七八九十百千万亿]+")
+QUESTION = re.compile("多少|什么|怎样|怎么|哪[个里儿些]|为啥|是否|有没有|能不能")
+
+
+def noun_evidence(words):
+    """Estimate log likelihood ratios and distinct noun endings from Jieba.
+
+    Count noun types rather than their absolute frequency so rare names count.
+    Give common non-noun uses more weight, especially for function words.
+    """
+    nouns, other, endings = Counter(), Counter(), Counter()
+    leading, following, background = Counter(), Counter(), Counter()
+    for word, (frequency, tag) in words.items():
+        if tag in ("nr", "nrfg") and len(word) > 1:
+            leading[word[0]] += 1
+            following.update(word[1:])
+        else:
+            background.update(word)
+        if tag.startswith("n") and len(word) > 1:
+            endings[word[-1]] += 1
+            for char in word:
+                nouns[char] += 1 + int(tag != "n")
+        else:
+            weight = 1 + math.log1p(frequency)
+            for char in word:
+                other[char] += weight
+    ratio = other.total() / nouns.total()
+    # Contrast name-initial and following characters against all other words.
+    # Smoothing keeps a single rare character from deciding the whole span.
+    def role(counts):
+        scale = background.total() / counts.total()
+        return {ch: round(100 * math.log((n + 0.5) * scale / (background[ch] + 10)))
+                for ch, n in counts.items()}
+
+    initial, continuation = role(leading), role(following)
+    # Dense BMP lookup. Unobserved characters (also outside the BMP) are neutral.
+    table = bytearray(8 * BUCKETS)
+    for char in nouns.keys() | other.keys():
+        if ord(char) < BUCKETS:
+            odds = (1 + nouns[char]) * ratio / (ratio + other[char])
+            struct.pack_into("<hHhh", table, 8 * ord(char), round(100 * math.log(odds)),
+                             endings[char], initial.get(char, -300), continuation.get(char, -300))
+    return table
 
 
 def main(out):
@@ -21,6 +64,7 @@ def main(out):
             word, frequency, tag = row.split()
             if HAN.fullmatch(word):
                 words[word] = (int(frequency), tag)
+    signals = noun_evidence(words)
     total = sum(n for n, _ in words.values())
     heads = {word for word, (_, tag) in words.items()
              if tag in {"n", "nt", "nz", "vn"} and len(word) > 1}
@@ -44,7 +88,9 @@ def main(out):
                 word = row.partition("\t")[0]
                 if not HAN.fullmatch(word):
                     continue
-                if word in native:
+                # Dialogue fragments are valid completions in the source
+                # dictionary but unreliable as evidence of a name or compound.
+                if word in native or QUESTION.search(word):
                     continue
                 native.add(word)
                 for start in range(1, len(word) - 1):
@@ -126,12 +172,15 @@ def main(out):
         if len(word) > 1 and tag in {"m", "v"} and freq <= 500 and expansions[word] >= 4:
             if tag != "m" or words.get(word[-1], (0, ""))[1] != "q":
                 tag += "b"  # Candidate attributive usage before a noun.
+        if tag == "m" and NUMBER.fullmatch(word):
+            tag = "mb"
         key = (ord(word[-1]) + (137 * ord(word[-2]) if len(word) > 1 else 0)) % BUCKETS
         score = round(100 * math.log(total / max(1, freq)))
         heads_seen = max((productivity[word[i:]] for i in range(len(word) - 1)), default=0)
         buckets[key].extend(f"{word}\t{tag}\t{score}\t{heads_seen}\n".encode())
-    out.write(b"ICESEG1\n")
-    offset = 8 + (BUCKETS + 1) * 4
+    out.write(b"ICESEG2\n")
+    out.write(signals)
+    offset = 8 + len(signals) + (BUCKETS + 1) * 4
     for bucket in buckets:
         out.write(struct.pack("<I", offset))
         offset += len(bucket)

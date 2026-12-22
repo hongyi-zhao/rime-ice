@@ -20,6 +20,19 @@ end
 -- 从末音节向左走。每个 (音节, 按键位置) 只保留一条路径，避免递归枚举
 -- 同一个 zh/ch/sh 既可作声母又可拆分时的所有组合。
 local function match(line, last, code, align)
+    -- 纯首字母只需核对同样多的音节。未命中再处理全拼、分音与混拼。
+    if not align and last >= #code then
+        local first = last - #code + 1
+        if line.start[first] then
+            local i = last
+            while i >= first and line.sounds[i]:byte() == code:byte(i - first + 1) do i = i - 1 end
+            if i < first and boundary.term(line, last, first) == first then
+                local tokens = {}
+                for j = 1, #code do tokens[j] = code:sub(j, j) end
+                return first, tokens
+            end
+        end
+    end
     local frontier = { [#code] = true }
     for i = last, 1, -1 do
         local sound = line.sounds[i]
@@ -182,14 +195,19 @@ local function lookup(state, line, code)
     end
 end
 
--- 简拼中的 sh/zh/ch 也可能是两个首字母。即使重开引擎，仍可以用
--- 显式分音再查同一用户库。只取确实学过、完整覆盖按键的词。
+-- 简拼中的声母、韵母可能实际来自两个字。只在确有切分歧义时另查
+-- 原生用户库，保留原首选，不向静态词典或造句结果借词。
 local function split_initials(state, code)
-    if not state.writable or not code:find("[zcs]h") or state.tran.user_dict.tick == 0 then return end
-    local split = code:gsub("([zcs])h()", function(c, pos)
-        if not code:sub(pos, pos):match("[aeiouv']") then return c .. "'h" end
-    end)
-    if split == code then return end
+    if not state.writable or state.tran.user_dict.tick == 0 then return end
+    local split
+    if not code:find("[iuv']") and (code:find(".[aeo]") or code:find("[aeo]n")) then
+        split = code:gsub(".", "%0'"):sub(1, -2)
+    elseif code:find("[zcs]h") then
+        split = code:gsub("([zcs])h()", function(c, pos)
+            if not code:sub(pos, pos):match("[aeiouv']") then return c .. "'h" end
+        end)
+    end
+    if not split or split == code then return end
     local seg = Segment(0, #split)
     seg.tags = { abc = true }
     local result = state.tran:query(split, seg)
@@ -232,7 +250,11 @@ function M.func(input, seg, state)
         for c in result:iter() do
             yield(c)
             if extra then
-                if c.text ~= extra.text then yield(extra) end
+                if c.text ~= extra.text then
+                    -- 多翻译器按质量合流。零分占位会让后面的中文候选被英文挤出菜单。
+                    extra.quality = c.quality
+                    yield(extra)
+                end
                 extra = nil
             end
         end

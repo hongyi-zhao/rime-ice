@@ -160,3 +160,18 @@ done
 printf '%s\t%s\tpeek\n' "$initials"yjzx "$name"研究中心 "$full"yanjiuzhongxin "$name"研究中心 |
     "$@" --learn | awk -F '\t' '$2<1 || $2>2 {bad=1} END {if (bad || NR!=2) exit 1}'
 echo "rime_ice: 38 separate commits and 133 full-pinyin keys passed"
+
+# Independent commits with a sentence on either side of one unseen name.
+# Do not train by selecting the target. Reopen the engine before testing recall.
+printf '%s\n' $'wo\t我\tselect' $'mingtian\t明天\tselect' $'qu\t去\tselect' \
+    $'beijing\t北京\tselect' $'tian\t天\tselect' $'jian\t健\tselect' $'binguan\t宾馆\tselect' \
+    $'kaihui\t开会\tselect' '{Return}' $'gao\t高\tselect' $'zhi\t志\tselect' $'yuan\t远\tselect' \
+    '{Return}' $'kaer\t卡尔\tselect' '{Return}' | "$@" --learn |
+    awk -F '\t' '$3!=1 {bad=1} END {if (bad || NR!=12) exit 1}'
+# The two letters in ke can be the initials k and e. Inserting the learned
+# name must leave the normal Chinese candidates available alongside it.
+printf '%s\n' $'bjtjbg\t北京天健宾馆\tpeek' $'gzy\t高志远\tpeek' $'ke\t卡尔\tpeek' \
+    $'ke\t克\tpeek' | "$@" --learn | awk -F '\t' '
+    $1!="peek" || $2<1 || $2>(NR==4 ? 10 : 2) {bad=1}
+    END {if (bad || NR!=4) exit 1}'
+echo "rime_ice: embedded name, personal name and ambiguous vowel initials passed"

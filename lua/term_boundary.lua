@@ -10,12 +10,13 @@ function M.open()
     local f = io.open(rime_api:get_user_data_dir() .. "/build/ice-lexicon.bin", "rb")
     if not f then return end
     local magic = f:read(8)
+    local signals = f:read(8 * 65536)
     local offsets = f:read(4 * 65537)
-    if magic ~= "ICESEG1\n" or not offsets or #offsets ~= 4 * 65537 then
+    if magic ~= "ICESEG2\n" or not offsets or #offsets ~= 4 * 65537 then
         f:close()
         return
     end
-    index = { file = f, offsets = offsets, cache = {} }
+    index = { file = f, signals = signals, offsets = offsets, cache = {} }
     return index
 end
 
@@ -26,13 +27,72 @@ local function bucket(db, key)
     local a, b = string.unpack("<I4I4", db.offsets, 1 + key * 4)
     db.file:seek("set", a)
     local raw = db.file:read(b - a) or ""
-    local entries = { key = key }
+    local entries = { key = key, lengths = {} }
     for text, tag, cost, heads in raw:gmatch("([^\t\n]+)\t(%a+)\t(%d+)\t(%d+)\n") do
-        entries[#entries + 1] = { text = text, tag = tag, cost = tonumber(cost),
-            heads = tonumber(heads), n = utf8.len(text) }
+        local n = utf8.len(text)
+        if not entries[n] then
+            entries.lengths[#entries.lengths + 1] = n
+            entries[n] = {}
+        end
+        entries[n][text] = { text = text, tag = tag, cost = tonumber(cost), heads = tonumber(heads), n = n }
     end
     db.cache[slot] = entries
     return entries
+end
+
+-- 在最优分词以外保留专名路径。单字也可能是动词、数词或译音字。
+-- 对名词似然进行截断，避免某一个字抵消前面整段的证据。
+local connectors = { ["和"] = true, ["及"] = true, ["与"] = true, ["之"] = true }
+local function extend_name(paths, edge, value, endings)
+    local item, prev = edge.item, paths[edge.prev]
+    local pos, tag = item.tag:sub(1, 1), item.tag
+    local total = (paths[edge.prev + item.n - 1].sum or 0) + math.max(-240, math.min(200, value))
+    edge.sum = total
+    local evidence = total - (prev.sum or 0)
+    local join = connectors[item.text] and prev.begin
+    local predicate = tag == "v" and prev.item and prev.item.tag == "n"
+        and prev.item.n > 1 and item.cost < 950
+    local clause = predicate or pos == "u" or pos == "y" or pos == "e" or pos == "w" or tag == "mq"
+        or (pos == "r" and (item.cost < 950 or evidence < -100))
+        or (pos == "p" and evidence < -100)
+        or (pos == "d" and item.cost < 1050 and evidence < -100)
+        or (pos == "t" and item.cost < 1200 and evidence < 60)
+        or (tag == "m" and item.cost < 1000 and item.n > 1 and evidence < -100)
+        or (tag == "l" and item.heads == 0 and evidence < -200)
+        or ((tag == "v" or tag == "zg") and item.cost < 1200
+            and (evidence < -100 or item.n > 1 or (item.cost < 780 and evidence < 0)))
+    edge.cut, edge.barrier = prev.cut, prev.barrier
+    if not join and (clause or (pos == "c" and not (connectors[item.text] and evidence > 0))) then
+        edge.cut = edge.prev + item.n
+        -- 已在词典中出现过的复合词可跨越低频动作词，普通语句不行。
+        if tag ~= "v" or item.cost < 950 or (prev.item and prev.item.tag == "ns") then
+            edge.barrier = edge.cut
+        end
+        return
+    end
+    -- 并列的两地、两人不能仅靠合计的专名分数连成一个词。
+    if pos == "c" then
+        edge.joined = true
+    elseif prev.joined and item.n > 1 and pos == "n" and item.heads == 0 then
+        edge.cut, edge.barrier = edge.prev, edge.prev
+    end
+    if join then evidence = 0 end
+    if tag == "m" or tag == "mb" then evidence = math.max(0, evidence) end
+    local inherit = prev.begin and edge.cut ~= edge.prev
+    edge.begin = inherit and prev.begin or edge.prev + 1
+    edge.support = (inherit and prev.support or 0) + evidence
+    local named = pos == "n" and tag ~= "n" and tag ~= "ng"
+    edge.anchors = (inherit and prev.anchors or 0) + ((named or item.heads > 0) and 1 or 0)
+    if not inherit or join then return end
+    local terminal = pos == "n" or tag == "j" or (value > 40 and endings >= 10)
+    local score = edge.support + math.min(2, edge.anchors) * 90
+    local root = item.n > 1 or edge.anchors >= 2 or (prev.anchors > 0 and prev.begin <= prev.prev)
+    local pair = item.n > 1 and prev.item.n > 1 and prev.item.tag:sub(1, 1) == "n"
+    if terminal and root and ((score >= 350 and edge.anchors > 0) or (pair and score >= 250)) then
+        edge.name = edge.begin
+    elseif score >= 120 then
+        edge.suggest = edge.begin
+    end
 end
 
 local unknown = { tag = "x", cost = 1850, heads = 0, n = 1 }
@@ -43,11 +103,13 @@ function M.extend(db, line, ch)
     chars[i] = ch
     local compound
     local best, score = unknown, paths[i - 1].score + unknown.cost
+    local value, endings, initial, following = 0, 0, 0, 0
     local function consider(key)
-        for _, item in ipairs(bucket(db, key % 65536)) do
-            local start = i - item.n
-            if start >= 0 and (item.tag == "nd" or paths[start].score + item.cost < score)
-                and table.concat(chars, "", start + 1, i) == item.text then
+        local entries = bucket(db, key % 65536)
+        for _, n in ipairs(entries.lengths) do
+            local start = i - n
+            local item = start >= 0 and entries[n][table.concat(chars, "", start + 1, i)]
+            if item and (item.tag == "nd" or paths[start].score + item.cost < score) then
                 if item.tag == "nd" then
                     -- 次级证据只在完整词界上使用，避免提前截取一个长词的前缀。
                     if not compound or start + 1 < compound then compound = start + 1 end
@@ -59,10 +121,30 @@ function M.extend(db, line, ch)
     end
     if db then
         local last = utf8.codepoint(ch)
+        if last < 65536 then
+            value, endings, initial, following = string.unpack("<i2I2i2i2", db.signals, 1 + last * 8)
+        end
         consider(last)
         if i > 1 then consider(137 * utf8.codepoint(chars[i - 1]) + last) end
     end
     paths[i] = { item = best, score = score, prev = i - best.n, compound = compound }
+    if db then
+        local edge = paths[i]
+        extend_name(paths, edge, value, endings)
+        -- 姓名词首、后续用字分别统计。按后续用字的平均证据判断，
+        -- 不枚举固定字数，也不把输入法的普通名词切成若干人名。
+        edge.initial = initial
+        edge.following = (paths[i - 1].following or 0) + following
+        if edge.begin and edge.begin < i then
+            local start = paths[edge.begin]
+            local mean = (edge.following - start.following) / (i - edge.begin)
+            if start.initial > 0 and mean >= 25 and start.initial + mean >= 200 then
+                edge.name = edge.begin
+            elseif start.initial > 0 and mean >= 0 then
+                edge.suggest = edge.begin
+            end
+        end
+    end
 end
 
 -- 先在词图中选好完整词，再判断虚词，避免把专名内部的连接词拆开。
@@ -77,9 +159,8 @@ local function boundary(item)
         or ((item.tag == "v" or item.tag == "vb") and (item.n > 1 or item.cost < 950))
 end
 
-local conjunction = { ["与"] = true, ["和"] = true, ["及"] = true }
 local function coordinated(paths, edge, next_item, right)
-    return conjunction[edge.item.text] and right.heads >= 8 and next_item ~= right
+    return connectors[edge.item.text] and right.heads >= 8 and next_item ~= right
         and noun(next_item) and noun(paths[edge.prev].item)
 end
 
@@ -96,7 +177,14 @@ end
 -- 返回词的起点和自动学习标志。first 仅在用户重输音节时指定，
 -- 允许提示尚未收录的名称。自动学习需分词命中或有名词性构词证据。
 function M.term(line, last, first)
-    local paths, right = line.paths, line.paths[last].item
+    local paths, edge = line.paths, line.paths[last]
+    local right = edge.item
+    -- 用户主动按同一段的完整音节重输时，可以放宽专名阈值。仅供提示。
+    if first and (first == edge.name or first == edge.suggest
+        or (first == 1 and last == #line.chars and not edge.barrier and edge.sum
+            and ((edge.anchors or 0) > 0 or edge.sum >= 350))) then
+        return first, false
+    end
     local head = right.tag == "nc" or (right.tag:sub(1, 1) == "n" and right.heads >= 8)
         or ((right.tag == "l" or right.tag == "vn") and right.heads >= 32)
     local left = paths[paths[last].prev].item
@@ -105,23 +193,28 @@ function M.term(line, last, first)
         and left.n > 1 then head = true end
     local at, certain, next_item = last, true, nil
     while at > 0 and (head or first) do
-        local edge = paths[at]
-        if first and edge.prev < first - 1 then break end
-        local item = edge.item
+        local step = paths[at]
+        if first and step.prev < first - 1 then break end
+        local item = step.item
         local pos = item.tag:sub(1, 1)
         if boundary(item) then
+            if step.cut == at and pos == "t" then break end
             local modifier = noun(next_item) and (item.tag == "vb" or item.tag == "mb" or
-                ((pos == "d" or pos == "v") and overlap(paths, edge, at, next_item)))
-            if not modifier and not coordinated(paths, edge, next_item, right) then break end
+                ((pos == "d" or pos == "v") and overlap(paths, step, at, next_item)))
+            if not modifier and not coordinated(paths, step, next_item, right) then break end
+        elseif step.cut == at and item.tag == "l" then
+            break
         elseif not noun(item) and pos ~= "a" and pos ~= "b" and item.tag ~= "i"
             and item.tag ~= "l" and item.tag ~= "t" and item.tag ~= "zg" then
             if not first then break end
             certain = false
         end
-        at, next_item = edge.prev, item
+        at, next_item = step.prev, item
         if first and at == first - 1 then break end
     end
-    local compound = paths[last].compound
+    local compound = edge.compound
+    if compound and edge.barrier and edge.barrier > compound then compound = nil end
+    if edge.name and line.start[edge.name] then compound = math.min(compound or last, edge.name) end
     if compound and ((first and first ~= compound) or (line.start and not line.start[compound])) then
         compound = nil
     end
