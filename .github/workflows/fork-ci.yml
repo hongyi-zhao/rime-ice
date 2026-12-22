@@ -1,0 +1,29 @@
+name: Fork CI
+# The installer stages one immutable candidate. Promotion reuses this exact run.
+on:
+  push:
+    branches: ['ci/*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'hongyi-zhao/rime-ice' && !github.event.deleted && github.ref_name == format('ci/{0}', github.sha)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the ranking and replay sources
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y lua5.4 librime-dev
+          find lua -type f -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
+          bash -n others/script/replay/check.sh
+          gcc -std=c11 -Wall -Wextra -Werror -O2 others/script/replay/replay.c -ldl -o "$RUNNER_TEMP/replay"
+      - name: Deploy the dictionary and replay the upstream cases
+        env:
+          RIME_CLI_URL: https://github.com/iDvel/rime-ice/releases/download/tools/rime-1.17.0-lua-5.4-cli-linux-x86_64.zip
+        run: make -C others/script smoke
